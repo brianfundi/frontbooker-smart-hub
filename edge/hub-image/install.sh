@@ -126,10 +126,11 @@ install_systemd_units() {
   cp "${script_dir}/systemd/frontbooker-watchdog.timer" /etc/systemd/system/frontbooker-watchdog.timer
 
   systemctl daemon-reload
-  run_with_spinner "Pulling Home Assistant & Matter images and building hub-agent..." \
-    docker compose -f "${INSTALL_DIR}/docker-compose.hub.yml" up -d --build
-  run_with_spinner "Enabling frontbooker-hub.service and 60s watchdog..." \
-    bash -c "systemctl enable --now frontbooker-hub.service && systemctl enable --now frontbooker-watchdog.timer"
+  run_with_spinner "Building Frontbooker hub-agent..." \
+    docker compose -f "${INSTALL_DIR}/docker-compose.hub.yml" up -d --build hub-agent
+  run_with_spinner "Enabling hub services..." \
+    bash -c "systemctl enable frontbooker-hub.service && systemctl start --no-block frontbooker-hub.service && systemctl enable --now frontbooker-watchdog.timer"
+  log "Hub console ready at http://127.0.0.1:8099 (Home Assistant & Matter Server continue pulling in background)."
 }
 
 main() {
