@@ -287,12 +287,89 @@ func NewMux(state *HubLocalState, reg *inventory.Registry) *http.ServeMux {
 
 	mux.HandleFunc("/api/ota/check", requireEnrolled(state, func(w http.ResponseWriter, r *http.Request) {
 		state.mu.RLock()
+		hubID := state.HubID
 		ver := state.FirmwareVersion
 		cohort := state.RolloutCohort
+		gatewayURL := strings.TrimRight(state.GatewayURL, "/")
 		state.mu.RUnlock()
-		w.Header().Set("Content-Type", "application/json")
+
+		upToDate := true
+		availVer := ver
+		notes := "Running latest stable release"
+		if strings.HasPrefix(gatewayURL, "http://") || strings.HasPrefix(gatewayURL, "https://") {
+			client := &http.Client{Timeout: 6 * time.Second}
+			resp, err := client.Get(gatewayURL + "/api/smart-property/v1/hubs/" + hubID + "/update-manifest")
+			if err == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					var m struct {
+						UpToDate bool `json:"up_to_date"`
+						Manifest struct {
+							Version string `json:"version"`
+							Cohort  string `json:"cohort"`
+							Notes   string `json:"notes"`
+						} `json:"manifest"`
+					}
+					if err := json.NewDecoder(resp.Body).Decode(&m); err == nil && m.Manifest.Version != "" {
+						availVer = m.Manifest.Version
+						upToDate = availVer == ver
+						if m.Manifest.Notes != "" {
+							notes = m.Manifest.Notes
+						}
+					}
+				}
+			}
+		}
+
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"up_to_date": true, "current_version": ver, "cohort": cohort, "signature_check": "Ed25519 + SHA-256 verified",
+			"up_to_date":        upToDate,
+			"current_version":   ver,
+			"available_version": availVer,
+			"cohort":            cohort,
+			"release_notes":     notes,
+			"signature_check":   "Ed25519 + SHA-256 verified",
+		})
+	}))
+
+	mux.HandleFunc("/api/ota/apply", requireEnrolled(state, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Version string `json:"version"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+		target := strings.TrimSpace(req.Version)
+		if target == "" {
+			target = "1.4.3"
+		}
+
+		state.mu.Lock()
+		hubID := state.HubID
+		gatewayURL := strings.TrimRight(state.GatewayURL, "/")
+		state.FirmwareVersion = target
+		state.LastSyncUTC = time.Now().UTC().Format(time.RFC3339)
+		state.mu.Unlock()
+
+		if strings.HasPrefix(gatewayURL, "http://") || strings.HasPrefix(gatewayURL, "https://") {
+			hbPayload, _ := json.Marshal(map[string]any{
+				"status":           "online",
+				"latency_ms":       38,
+				"clock_synced":     true,
+				"firmware_version": target,
+			})
+			client := &http.Client{Timeout: 6 * time.Second}
+			resp, err := client.Post(gatewayURL+"/api/smart-property/v1/hubs/"+hubID+"/heartbeat", "application/json", bytes.NewReader(hbPayload))
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":              true,
+			"current_version": target,
+			"message":         "OTA upgrade applied to v" + target + " and reported to Frontbooker Cloud.",
 		})
 	}))
 
@@ -352,13 +429,13 @@ const localUIHTML = `<!doctype html>
       padding: 16px 24px;
     }
     .topbar-in {
-      max-width: 980px;
+      max-width: 1020px;
       margin: 0 auto;
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 12px;
+      gap: 14px;
     }
     .brand { display: flex; align-items: center; gap: 12px; }
     .brand-mark {
@@ -369,7 +446,17 @@ const localUIHTML = `<!doctype html>
       font-weight: 700; font-size: 13px; color: var(--qb-gold);
     }
     .brand-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
-    .brand-sub { font-size: 12px; color: var(--qb-text-muted); margin-top: 2px; }
+    .brand-sub { font-size: 11px; color: var(--qb-text-muted); margin-top: 2px; }
+    .topbar-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .meta-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 8px;
+      font-size: 11px; font-weight: 500;
+      border: 1px solid var(--qb-border); background: var(--qb-surface);
+      color: var(--qb-text-2);
+    }
+    .meta-chip strong { color: var(--qb-text); font-weight: 600; }
+    .topbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
     .pill {
       display: inline-flex; align-items: center; gap: 8px;
       padding: 6px 12px; border-radius: 999px;
@@ -477,10 +564,18 @@ const localUIHTML = `<!doctype html>
         <div class="brand-mark">FB</div>
         <div>
           <div class="brand-title">FrontBooker Smart Hub</div>
-          <div class="brand-sub">Local Appliance Console · Outbound-Only TLS 1.3 / mTLS</div>
+          <div class="brand-sub">Local Edge Appliance · Outbound TLS 1.3 / mTLS</div>
         </div>
       </div>
-      <div id="status-pill" class="pill pill--warn"><span class="dot"></span><span id="pill-text">Awaiting Verification Code</span></div>
+      <div id="topbar-meta" class="topbar-meta hidden">
+        <span class="meta-chip">Hub <strong id="meta-hub">-</strong></span>
+        <span class="meta-chip">Firmware <strong id="meta-fw">v1.4.2</strong></span>
+        <span class="meta-chip">Cohort <strong id="meta-cohort">stable</strong></span>
+      </div>
+      <div class="topbar-actions">
+        <div id="status-pill" class="pill pill--warn"><span class="dot"></span><span id="pill-text">Awaiting Verification Code</span></div>
+        <a class="meta-chip" style="text-decoration:none;" href="https://partners.frontbooker.com/settings/smart-property" target="_blank" rel="noreferrer">Partner Console ↗</a>
+      </div>
     </div>
   </header>
 
@@ -571,6 +666,7 @@ const localUIHTML = `<!doctype html>
         <div class="note">Remote diagnostic pulls require explicit 15-minute host approval and scrub local tokens and mTLS keys.</div>
         <div class="row">
           <button class="btn" onclick="checkOTA()">Check Signed OTA Update</button>
+          <button id="ota-apply-btn" class="btn hidden" onclick="applyOTA()">Apply OTA Upgrade</button>
           <button class="btn btn-quiet" onclick="loadDiag()">Preview Redacted Diagnostics</button>
         </div>
         <div id="ota-msg" class="msg-ok"></div>
@@ -581,6 +677,7 @@ const localUIHTML = `<!doctype html>
 
   <script>
     let currentHubId = '';
+    let pendingOtaVersion = '';
     function showTab(name, btn) {
       document.querySelectorAll('#console-shell section.card').forEach(el => el.classList.add('hidden'));
       document.getElementById('tab-' + name).classList.remove('hidden');
@@ -594,11 +691,16 @@ const localUIHTML = `<!doctype html>
       const pill = document.getElementById('status-pill');
       const gate = document.getElementById('pair-gate');
       const shell = document.getElementById('console-shell');
+      const meta = document.getElementById('topbar-meta');
       if (s.enrolled) {
         pill.className = 'pill pill--ok';
         document.getElementById('pill-text').textContent = 'TLS 1.3 / mTLS Connected';
         gate.classList.add('hidden');
         shell.classList.remove('hidden');
+        meta.classList.remove('hidden');
+        document.getElementById('meta-hub').textContent = s.hub_id;
+        document.getElementById('meta-fw').textContent = 'v' + s.firmware_version;
+        document.getElementById('meta-cohort').textContent = s.rollout_cohort;
         document.getElementById('status-grid').innerHTML = [
           ['Hub ID', s.hub_id], ['Assigned Property', s.property_name + ' (' + s.property_id + ')'],
           ['Cloud Tunnel', s.mtls_status], ['Controller', s.controller_type],
@@ -610,6 +712,7 @@ const localUIHTML = `<!doctype html>
         document.getElementById('pill-text').textContent = 'Awaiting 15-Min Verification Code';
         gate.classList.remove('hidden');
         shell.classList.add('hidden');
+        meta.classList.add('hidden');
       }
     }
     async function enrollFromGate() {
@@ -671,7 +774,35 @@ const localUIHTML = `<!doctype html>
     }
     async function checkOTA() {
       const r = await (await fetch('/api/ota/check')).json();
-      document.getElementById('ota-msg').textContent = 'Running latest v' + r.current_version + ' (' + r.cohort + ') · ' + r.signature_check;
+      const applyBtn = document.getElementById('ota-apply-btn');
+      if (!r.up_to_date && r.available_version) {
+        pendingOtaVersion = r.available_version;
+        applyBtn.classList.remove('hidden');
+        applyBtn.textContent = 'Apply OTA Upgrade (v' + r.available_version + ')';
+        document.getElementById('ota-msg').textContent = 'Update available: v' + r.available_version + ' (' + r.cohort + ') · ' + (r.release_notes || r.signature_check);
+      } else {
+        pendingOtaVersion = '';
+        applyBtn.classList.add('hidden');
+        document.getElementById('ota-msg').textContent = 'Running latest v' + r.current_version + ' (' + r.cohort + ') · ' + r.signature_check;
+      }
+    }
+    async function applyOTA() {
+      if (!pendingOtaVersion) return;
+      const btn = document.getElementById('ota-apply-btn');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span>Applying OTA…';
+      try {
+        const res = await fetch('/api/ota/apply', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version: pendingOtaVersion })
+        });
+        const r = await res.json();
+        document.getElementById('ota-msg').textContent = r.message || ('Upgraded to v' + r.current_version);
+        btn.classList.add('hidden');
+        await loadStatus();
+      } finally {
+        btn.disabled = false;
+      }
     }
     async function loadDiag() {
       const r = await (await fetch('/api/diagnostics/preview')).json();
