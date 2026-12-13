@@ -439,6 +439,16 @@ const localUIHTML = `<!doctype html>
       font-weight: 600; font-size: 13px; cursor: pointer;
     }
     .btn:hover { filter: brightness(1.08); }
+    .btn:disabled { opacity: 0.65; cursor: not-allowed; }
+    .spinner {
+      display: inline-block; width: 13px; height: 13px;
+      border: 2px solid rgba(16, 17, 18, 0.25);
+      border-top-color: #101112;
+      border-radius: 999px;
+      animation: fb-spin 0.7s linear infinite;
+      vertical-align: middle; margin-right: 6px;
+    }
+    @keyframes fb-spin { to { transform: rotate(360deg); } }
     .btn-quiet {
       background: var(--qb-surface-2); color: var(--qb-text);
       border: 1px solid var(--qb-border); text-decoration: none; display: inline-flex; align-items: center;
@@ -488,7 +498,7 @@ const localUIHTML = `<!doctype html>
         <input id="gate-claim" class="code-input" placeholder="FB-XXXXXX" autocomplete="off" />
 
         <div class="row">
-          <button class="btn" onclick="enrollFromGate()">Verify &amp; Activate Hub</button>
+          <button id="gate-btn" class="btn" onclick="enrollFromGate()">Verify &amp; Activate Hub</button>
           <a class="btn btn-quiet" href="https://partners.frontbooker.com/settings/smart-property" target="_blank" rel="noreferrer">Open Partner Dashboard ↗</a>
         </div>
         <div id="gate-msg" class="note"></div>
@@ -603,22 +613,30 @@ const localUIHTML = `<!doctype html>
       }
     }
     async function enrollFromGate() {
+      const btn = document.getElementById('gate-btn');
       const msg = document.getElementById('gate-msg');
       const code = document.getElementById('gate-claim').value.trim();
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span>Verifying code…';
       msg.className = 'note';
-      msg.textContent = 'Verifying 15-minute claim code…';
-      const res = await fetch('/api/enroll', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ claim_code: code })
-      });
-      if (res.ok) {
-        msg.className = 'msg-ok';
-        msg.textContent = 'Hub paired! Outbound TLS 1.3 / mTLS active.';
-        await loadStatus();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        msg.className = 'msg-err';
-        msg.textContent = err.error || 'Verification failed — check or regenerate your 15-minute code in Partner Dashboard.';
+      msg.textContent = 'Connecting to Frontbooker Cloud…';
+      try {
+        const res = await fetch('/api/enroll', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ claim_code: code })
+        });
+        if (res.ok) {
+          msg.className = 'msg-ok';
+          msg.textContent = 'Hub paired! Outbound TLS 1.3 / mTLS active.';
+          await loadStatus();
+        } else {
+          const err = await res.json().catch(() => ({}));
+          msg.className = 'msg-err';
+          msg.textContent = err.error || 'Verification failed — check or regenerate your 15-minute code in Partner Dashboard.';
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Verify & Activate Hub';
       }
     }
     async function loadInventory() {

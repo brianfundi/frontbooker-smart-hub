@@ -10,6 +10,43 @@ REQUIRED_DISK_GB=8
 log() { echo "[frontbooker-hub-install] $*" >&2; }
 fail() { echo "[frontbooker-hub-install] ERROR: $*" >&2; exit 1; }
 
+run_with_spinner() {
+  local label="$1"
+  shift
+  local log_file
+  log_file="$(mktemp /tmp/fb-hub-step.XXXXXX.log)"
+
+  "$@" >"${log_file}" 2>&1 &
+  local pid=$!
+  local frames=( '⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏' )
+  local i=0
+  local start_ts
+  start_ts="$(date +%s)"
+
+  while kill -0 "${pid}" 2>/dev/null; do
+    local elapsed=$(( $(date +%s) - start_ts ))
+    local mins=$(( elapsed / 60 ))
+    local secs=$(( elapsed % 60 ))
+    printf "\r\033[K[frontbooker-hub-install] %s %s [%02d:%02d]" "${frames[$i]}" "${label}" "${mins}" "${secs}" >&2
+    i=$(( (i + 1) % ${#frames[@]} ))
+    sleep 0.12
+  done
+
+  if wait "${pid}"; then
+    local elapsed=$(( $(date +%s) - start_ts ))
+    local mins=$(( elapsed / 60 ))
+    local secs=$(( elapsed % 60 ))
+    printf "\r\033[K[frontbooker-hub-install] ✓ %s [%02d:%02d]\n" "${label}" "${mins}" "${secs}" >&2
+    rm -f "${log_file}"
+  else
+    local rc=$?
+    printf "\r\033[K[frontbooker-hub-install] ✗ %s (failed)\n" "${label}" >&2
+    tail -n 25 "${log_file}" >&2 || true
+    rm -f "${log_file}"
+    return "${rc}"
+  fi
+}
+
 check_hardware() {
   local arch
   arch="$(uname -m)"
@@ -89,11 +126,10 @@ install_systemd_units() {
   cp "${script_dir}/systemd/frontbooker-watchdog.timer" /etc/systemd/system/frontbooker-watchdog.timer
 
   systemctl daemon-reload
-  log "Pulling container images and building hub-agent (this may take a few minutes on first install)..."
-  docker compose -f "${INSTALL_DIR}/docker-compose.hub.yml" up -d --build
-  systemctl enable --now frontbooker-hub.service
-  systemctl enable --now frontbooker-watchdog.timer
-  log "Enabled frontbooker-hub.service and 60s watchdog timer."
+  run_with_spinner "Pulling Home Assistant & Matter images and building hub-agent..." \
+    docker compose -f "${INSTALL_DIR}/docker-compose.hub.yml" up -d --build
+  run_with_spinner "Enabling frontbooker-hub.service and 60s watchdog..." \
+    bash -c "systemctl enable --now frontbooker-hub.service && systemctl enable --now frontbooker-watchdog.timer"
 }
 
 main() {
