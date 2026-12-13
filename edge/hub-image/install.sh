@@ -89,6 +89,8 @@ install_systemd_units() {
   cp "${script_dir}/systemd/frontbooker-watchdog.timer" /etc/systemd/system/frontbooker-watchdog.timer
 
   systemctl daemon-reload
+  log "Pulling container images and building hub-agent (this may take a few minutes on first install)..."
+  docker compose -f "${INSTALL_DIR}/docker-compose.hub.yml" up -d --build
   systemctl enable --now frontbooker-hub.service
   systemctl enable --now frontbooker-watchdog.timer
   log "Enabled frontbooker-hub.service and 60s watchdog timer."
