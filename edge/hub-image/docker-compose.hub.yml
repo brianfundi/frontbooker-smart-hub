@@ -44,9 +44,9 @@ services:
       - ./data/otbr:/var/lib/thread
 
   hub-agent:
-    image: ghcr.io/frontbooker/hub-agent:${HUB_AGENT_VERSION:-1.4.2}
+    image: frontbooker-hub-agent:local
     build:
-      context: ../hub-agent
+      context: ./hub-agent
     container_name: frontbooker-hub-agent
     restart: unless-stopped
     network_mode: host

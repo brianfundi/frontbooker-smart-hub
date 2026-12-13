@@ -7,7 +7,7 @@ INSTALL_DIR="/opt/frontbooker-hub"
 REQUIRED_RAM_MB=1800
 REQUIRED_DISK_GB=8
 
-log() { echo "[frontbooker-hub-install] $*"; }
+log() { echo "[frontbooker-hub-install] $*" >&2; }
 fail() { echo "[frontbooker-hub-install] ERROR: $*" >&2; exit 1; }
 
 check_hardware() {
@@ -80,6 +80,8 @@ install_systemd_units() {
   local script_dir
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   cp "${script_dir}/docker-compose.hub.yml" "${INSTALL_DIR}/docker-compose.hub.yml"
+  rm -rf "${INSTALL_DIR}/hub-agent"
+  cp -r "${script_dir}/../hub-agent" "${INSTALL_DIR}/hub-agent"
   cp "${script_dir}/systemd/frontbooker-hub.service" /etc/systemd/system/frontbooker-hub.service
   cp "${script_dir}/systemd/frontbooker-watchdog.sh" "${INSTALL_DIR}/frontbooker-watchdog.sh"
   chmod +x "${INSTALL_DIR}/frontbooker-watchdog.sh"
