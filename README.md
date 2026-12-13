@@ -24,7 +24,7 @@ Supported on Raspberry Pi 4/5, x86-64 mini PCs, and Home Assistant Green:
    https://github.com/brianfundi/frontbooker-smart-hub
    ```
 3. Install **Frontbooker Hub Agent** (`edge/hub-addon/frontbooker-hub-agent`).
-4. Open the **Ingress Web UI**, run the **Site Network Self-Check** (IPv6, mDNS, outbound 443, NTP clock-sync), and paste your 15-minute claim code from [Partner Smart Property Settings](https://partners.frontbooker.com/settings/smart-property).
+4. Open the **Ingress Web UI** (locked until paired), and enter your 15-minute verification code from [Partner Smart Property Settings](https://partners.frontbooker.com/settings/smart-property).
 
 ### Option 2: Linux Docker (`network_mode: host`)
 
@@ -34,7 +34,11 @@ cd frontbooker-smart-hub/edge/hub-image
 sudo ./install.sh
 ```
 
-> `network_mode: host` is required on Linux so mDNS/multicast (UDP 5353) and IPv6 link-local discovery can reach Matter and local hubs.
+> If you already cloned the repository earlier, update it with `git pull && sudo ./install.sh`.
+
+- `install.sh` displays a live progress spinner while pulling Home Assistant & Matter images and building `hub-agent`, then enables `frontbooker-hub.service` and the 60-second watchdog.
+- On startup, the hub is **locked and contains zero pre-seeded property or device data**. Open **`http://127.0.0.1:8099`** in your browser and enter your 15-minute single-use verification code from the Partner Dashboard (fails closed if the code is invalid, expired, or Frontbooker Cloud is unreachable).
+- `network_mode: host` is required on Linux so mDNS/multicast (UDP 5353) and IPv6 link-local discovery can reach Matter and local hubs.
 
 ### Unsupported Platforms
 

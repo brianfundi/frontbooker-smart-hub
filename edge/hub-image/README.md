@@ -9,11 +9,11 @@ Frontbooker supports **Home Assistant OS (HAOS)** as the primary property hub pl
 4. Run the built-in **Site Network Self-Check** (verifies IPv6, multicast, outbound TCP 443, and NTP clock sync).
 
 ## Secondary Path — Linux Docker Container (Host Networking)
-For technical hosts already running Linux Docker (note: Container installs lack HAOS apps and out-of-the-box Thread/Z-Wave support):
+For dedicated Debian/Ubuntu Linux hosts (note: Container installs lack HAOS apps and out-of-the-box Thread/Z-Wave support):
 ```bash
 sudo ./install.sh
 ```
-Uses `docker-compose.hub.yml` with `network_mode: host` (required by Matter server).
+Uses `docker-compose.hub.yml` with `network_mode: host` (required by Matter server), builds `hub-agent` locally with a live progress spinner, and starts the locked pairing console at `http://127.0.0.1:8099`.
 
 ## Hardware & Power Checklist
 - Complete `docs/SITE_NETWORK_SURVEY.md` before commissioning.
