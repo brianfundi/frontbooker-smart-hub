@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +49,7 @@ func NewState(hubID, gatewayURL, controllerURL string) *HubLocalState {
 		TokenConfigured:  false,
 		Enrolled:         false,
 		MTLSStatus:       "awaiting_claim_code",
-		FirmwareVersion:  "1.4.2",
+		FirmwareVersion:  "1.5.0",
 		RolloutCohort:    "stable",
 		CachedGrants:     0,
 		WatchdogHealthy:  true,
@@ -285,6 +286,18 @@ func NewMux(state *HubLocalState, reg *inventory.Registry) *http.ServeMux {
 		_ = json.NewEncoder(w).Encode(map[string]any{"lines": redacted})
 	}))
 
+	mux.HandleFunc("/api/site-check", requireEnrolled(state, func(w http.ResponseWriter, r *http.Request) {
+		state.mu.RLock()
+		gatewayURL := state.GatewayURL
+		state.mu.RUnlock()
+		host := ""
+		if parsed, err := url.Parse(gatewayURL); err == nil {
+			host = parsed.Hostname()
+		}
+		res := diagnostics.RunSiteSelfCheck(r.Context(), host, true, 0)
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+
 	mux.HandleFunc("/api/ota/check", requireEnrolled(state, func(w http.ResponseWriter, r *http.Request) {
 		state.mu.RLock()
 		hubID := state.HubID
@@ -415,6 +428,17 @@ const localUIHTML = `<!doctype html>
       --qb-error: #C96B5D;
       --qb-error-soft: rgba(201, 107, 93, 0.14);
     }
+    body.light-theme {
+      --qb-bg-0: #F7F5F0;
+      --qb-surface: #FFFFFF;
+      --qb-surface-2: #F1EFE9;
+      --qb-elevated: #FFFFFF;
+      --qb-text: #18181B;
+      --qb-text-2: #52525B;
+      --qb-text-muted: #71717A;
+      --qb-border: #E4E1D8;
+    }
+    body.light-theme .topbar { background: #FFFFFF; }
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -574,6 +598,7 @@ const localUIHTML = `<!doctype html>
       </div>
       <div class="topbar-actions">
         <div id="status-pill" class="pill pill--warn"><span class="dot"></span><span id="pill-text">Awaiting Verification Code</span></div>
+        <button id="theme-btn" class="meta-chip" style="cursor:pointer;" onclick="toggleTheme()" title="Toggle light/dark theme">◐ Theme</button>
         <a class="meta-chip" style="text-decoration:none;" href="https://partners.frontbooker.com/settings/smart-property" target="_blank" rel="noreferrer">Partner Console ↗</a>
       </div>
     </div>
@@ -618,6 +643,17 @@ const localUIHTML = `<!doctype html>
           <button class="btn btn-quiet" onclick="copyHubId()">Copy Hub ID</button>
         </div>
         <div id="status-grid" class="grid"></div>
+
+        <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--qb-border);">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div>
+              <div style="font-weight:600;font-size:14px;">Live Site Network Self-Check</div>
+              <div id="net-guidance" class="note">Verifying IPv6, multicast, outbound 443, and NTP clock-sync…</div>
+            </div>
+            <button class="btn btn-quiet" onclick="loadSiteCheck()">Re-run Check</button>
+          </div>
+          <div id="net-grid" class="grid"></div>
+        </div>
       </section>
 
       <section id="tab-inventory" class="card hidden">
@@ -707,6 +743,7 @@ const localUIHTML = `<!doctype html>
           ['Firmware', 'v' + s.firmware_version + ' (' + s.rollout_cohort + ')'], ['Cached Grants', s.cached_grants],
           ['Watchdog', s.watchdog_healthy ? 'Healthy (60s)' : 'Restarting'], ['Last Sync', new Date(s.last_sync_utc).toLocaleTimeString()]
         ].map(([k,v]) => '<div class="tile"><div class="k">'+k+'</div><div class="v">'+v+'</div></div>').join('');
+        loadSiteCheck();
       } else {
         pill.className = 'pill pill--warn';
         document.getElementById('pill-text').textContent = 'Awaiting 15-Min Verification Code';
@@ -808,6 +845,25 @@ const localUIHTML = `<!doctype html>
       const r = await (await fetch('/api/diagnostics/preview')).json();
       document.getElementById('diag-pre').textContent = r.lines.join('\n');
     }
+    async function loadSiteCheck() {
+      const res = await fetch('/api/site-check');
+      if (!res.ok) return;
+      const n = await res.json();
+      document.getElementById('net-guidance').textContent = n.guidance + ' (Checked ' + new Date(n.checked_at_utc).toLocaleTimeString() + ')';
+      document.getElementById('net-grid').innerHTML = [
+        ['IPv6 Link-Local', n.ipv6_enabled],
+        ['Multicast / mDNS', n.multicast_capable],
+        ['Outbound Port 443', n.outbound_443_ok],
+        ['NTP Clock Sync', n.clock_synced]
+      ].map(([label, ok]) =>
+        '<div class="tile"><div class="k">'+label+'</div><div class="v"><span class="badge '+(ok?'b-ok':'b-block')+'">'+(ok?'Pass':'Action Needed')+'</span></div></div>'
+      ).join('');
+    }
+    function toggleTheme() {
+      const isLight = document.body.classList.toggle('light-theme');
+      try { localStorage.setItem('fb_hub_theme', isLight ? 'light' : 'dark'); } catch {}
+    }
+    try { if (localStorage.getItem('fb_hub_theme') === 'light') document.body.classList.add('light-theme'); } catch {}
     loadStatus();
   </script>
 </body>
