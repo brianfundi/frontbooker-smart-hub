@@ -1,0 +1,4 @@
+.DS_Store
+*.log
+/edge/hub-agent/hub-agent
+/edge/hub-image/data/

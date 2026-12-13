@@ -1,0 +1,6 @@
+[Unit]
+Description=Frontbooker Hub Watchdog Check
+
+[Service]
+Type=oneshot
+ExecStart=/opt/frontbooker-hub/frontbooker-watchdog.sh

@@ -1,0 +1,74 @@
+version: "3.9"
+
+# Frontbooker Property Hub Appliance Stack (Section 4 & Section 16.1)
+# Runs on an always-on Raspberry Pi 4/5 (ARM64) or x86_64 Mini PC inside the property LAN.
+# Outbound-only to Frontbooker Cloud (TLS 1.3 / mTLS on port 443). Zero inbound ports opened.
+
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:2026.10
+    container_name: frontbooker-ha
+    restart: unless-stopped
+    privileged: true
+    network_mode: host
+    volumes:
+      - ./data/ha-config:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro
+    devices:
+      # Zigbee / Thread USB radio dongle (e.g. Home Assistant Connect ZBT-1 / Sonoff Dongle)
+      - ${RADIO_DEVICE:-/dev/ttyUSB0}:/dev/ttyUSB0
+
+  matter-server:
+    image: ghcr.io/home-assistant-libs/python-matter-server:stable
+    container_name: frontbooker-matter
+    restart: unless-stopped
+    security_opt:
+      - apparmor:unconfined
+    network_mode: host
+    volumes:
+      - ./data/matter:/data
+      - /run/dbus:/run/dbus:ro
+
+  otbr:
+    image: openthread/otbr:latest
+    container_name: frontbooker-otbr
+    profiles: ["thread-dongle"]
+    restart: unless-stopped
+    privileged: true
+    network_mode: host
+    environment:
+      INFRA_IF_NAME: ${LAN_INTERFACE:-eth0}
+      RADIO_URL: spinel+hdlc+uart://${THREAD_DEVICE:-/dev/ttyACM0}?uart-baudrate=460800
+    volumes:
+      - ./data/otbr:/var/lib/thread
+
+  hub-agent:
+    image: ghcr.io/frontbooker/hub-agent:${HUB_AGENT_VERSION:-1.4.2}
+    build:
+      context: ../hub-agent
+    container_name: frontbooker-hub-agent
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      HUB_ID: ${HUB_ID}
+      CLOUD_GATEWAY_URL: ${CLOUD_GATEWAY_URL:-https://gateway.frontbooker.io}
+      HUB_CLAIM_CODE: ${HUB_CLAIM_CODE:-}
+      HA_WS_URL: ws://127.0.0.1:8123/api/websocket
+      # Local token NEVER leaves the property hub (Section 6.4)
+      HA_LOCAL_TOKEN: ${HA_LOCAL_TOKEN}
+      MTLS_CERT_PATH: /data/certs/hub-client.crt
+      MTLS_KEY_PATH: /data/certs/hub-client.key
+      MTLS_CA_PATH: /data/certs/frontbooker-ca.crt
+      OFFLINE_DB_PATH: /data/offline-cache.json
+      ROLLOUT_COHORT: ${ROLLOUT_COHORT:-stable}
+    volumes:
+      - ./data/hub-agent:/data
+    healthcheck:
+      test: ["CMD", "test", "-f", "/data/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      - homeassistant
+      - matter-server
