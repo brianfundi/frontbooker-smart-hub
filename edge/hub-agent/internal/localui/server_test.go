@@ -62,6 +62,16 @@ func TestFreshInstallLockedUntilEnrolledWith15MinCode(t *testing.T) {
 		t.Fatalf("expected 401 on invalid claim code, got %d", badRec.Code)
 	}
 
+	// 3b. Unreachable cloud gateway fails closed (502) and keeps hub locked
+	offlineState := NewState("hub_test_offline", "http://127.0.0.1:1", "ws://127.0.0.1:8123/api/websocket")
+	offlineMux := NewMux(offlineState, nil)
+	offlineReq := httptest.NewRequest(http.MethodPost, "/api/enroll", bytes.NewBufferString(`{"claim_code":"FB-9A2C4E"}`))
+	offlineRec := httptest.NewRecorder()
+	offlineMux.ServeHTTP(offlineRec, offlineReq)
+	if offlineRec.Code != http.StatusBadGateway || offlineState.Enrolled {
+		t.Fatalf("expected 502 fail-closed when cloud unreachable, got %d (enrolled=%v)", offlineRec.Code, offlineState.Enrolled)
+	}
+
 	// 4. Valid 15-minute claim code enrolls and unlocks hub
 	okReq := httptest.NewRequest(http.MethodPost, "/api/enroll", bytes.NewBufferString(`{"claim_code":"FB-9A2C4E"}`))
 	okRec := httptest.NewRecorder()

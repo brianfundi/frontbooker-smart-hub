@@ -51,9 +51,8 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
-      HUB_ID: ${HUB_ID}
-      CLOUD_GATEWAY_URL: ${CLOUD_GATEWAY_URL:-https://gateway.frontbooker.io}
-      HUB_CLAIM_CODE: ${HUB_CLAIM_CODE:-}
+      HUB_ID: ${HUB_ID:-hub_unpaired}
+      CLOUD_GATEWAY_URL: ${CLOUD_GATEWAY_URL:-https://frontbooker-smart-property-gateway-production.frontbooker.workers.dev}
       HA_WS_URL: ws://127.0.0.1:8123/api/websocket
       # Local token NEVER leaves the property hub (Section 6.4)
       HA_LOCAL_TOKEN: ${HA_LOCAL_TOKEN}

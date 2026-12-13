@@ -58,21 +58,14 @@ install_docker_if_missing() {
 }
 
 write_env_and_enroll() {
-  local claim_code="${HUB_CLAIM_CODE:-}"
   local hub_id="${HUB_ID:-hub_$(hostname | tr -cd 'a-zA-Z0-9_' | head -c 12)_$(openssl rand -hex 2)}"
-  local gateway_url="${CLOUD_GATEWAY_URL:-https://gateway.frontbooker.io}"
+  local gateway_url="${CLOUD_GATEWAY_URL:-https://frontbooker-smart-property-gateway-production.frontbooker.workers.dev}"
   local radio_dev="$1"
-
-  if [[ -z "$claim_code" ]]; then
-    read -r -p "Enter 15-minute one-time Claim Code from Host Dashboard: " claim_code
-  fi
-  [[ -n "$claim_code" ]] || fail "Claim code is required to enroll this hub."
 
   mkdir -p "${INSTALL_DIR}/data/ha-config" "${INSTALL_DIR}/data/matter" "${INSTALL_DIR}/data/hub-agent/certs"
   cat > "${INSTALL_DIR}/.env" <<EOF
 HUB_ID=${hub_id}
 CLOUD_GATEWAY_URL=${gateway_url}
-HUB_CLAIM_CODE=${claim_code}
 RADIO_DEVICE=${radio_dev}
 HA_LOCAL_TOKEN=replace_after_local_ha_onboarding
 HUB_AGENT_VERSION=1.4.2
@@ -80,6 +73,7 @@ ROLLOUT_COHORT=stable
 EOF
   chmod 600 "${INSTALL_DIR}/.env"
   log "Wrote hub environment to ${INSTALL_DIR}/.env (hub_id=${hub_id})."
+  log "Pair this hub at http://127.0.0.1:8099 using the 15-minute verification code from your Partner Dashboard."
 }
 
 install_systemd_units() {

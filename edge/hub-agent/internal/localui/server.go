@@ -40,8 +40,8 @@ func NewState(hubID, gatewayURL, controllerURL string) *HubLocalState {
 	now := time.Now().UTC().Format(time.RFC3339)
 	return &HubLocalState{
 		HubID:            hubID,
-		PropertyID:       "prop_nbo_01",
-		PropertyName:     "Savannah Heights Suites",
+		PropertyID:       "",
+		PropertyName:     "Unpaired Property",
 		GatewayURL:       gatewayURL,
 		ControllerType:   "frontbooker_hub",
 		ControllerURL:    controllerURL,
@@ -65,19 +65,27 @@ func (s *HubLocalState) TouchHeartbeat(cachedGrants int) {
 	s.LastHeartbeatUTC = time.Now().UTC().Format(time.RFC3339)
 }
 
+func applyAPISecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+}
+
 func requireEnrolled(state *HubLocalState, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		state.mu.RLock()
 		enrolled := state.Enrolled
 		state.mu.RUnlock()
 		if !enrolled {
-			w.Header().Set("Content-Type", "application/json")
+			applyAPISecurityHeaders(w)
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"error": "Hub is locked until enrolled with a valid 15-minute verification code from your Partner Dashboard.",
 			})
 			return
 		}
+		applyAPISecurityHeaders(w)
 		next(w, r)
 	}
 }
@@ -85,10 +93,7 @@ func requireEnrolled(state *HubLocalState, next http.HandlerFunc) http.HandlerFu
 // NewMux builds the HTTP handler for the Local Hub Console (exported for automated verification tests).
 func NewMux(state *HubLocalState, reg *inventory.Registry) *http.ServeMux {
 	if reg == nil {
-		reg = inventory.NewRegistry(state.HubID, state.PropertyID, []inventory.FrontbookerRoom{
-			{RoomID: "rm_04", PropertyID: state.PropertyID, Name: "Room 4 — Acacia Suite"},
-			{RoomID: "rm_07", PropertyID: state.PropertyID, Name: "Room 7 — Rift View Studio"},
-		})
+		reg = inventory.NewRegistry(state.HubID, state.PropertyID, nil)
 	}
 
 	mux := http.NewServeMux()
@@ -96,7 +101,7 @@ func NewMux(state *HubLocalState, reg *inventory.Registry) *http.ServeMux {
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		state.mu.RLock()
 		defer state.mu.RUnlock()
-		w.Header().Set("Content-Type", "application/json")
+		applyAPISecurityHeaders(w)
 		_ = json.NewEncoder(w).Encode(state)
 	})
 
@@ -105,20 +110,20 @@ func NewMux(state *HubLocalState, reg *inventory.Registry) *http.ServeMux {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		applyAPISecurityHeaders(w)
 		var req struct {
 			ClaimCode      string `json:"claim_code"`
-			PropertyID     string `json:"property_id"`
 			ControllerType string `json:"controller_type"`
 			ControllerURL  string `json:"controller_url"`
 			LocalToken     string `json:"local_token"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid request body"})
 			return
 		}
 		code := strings.TrimSpace(strings.ToUpper(req.ClaimCode))
 		if len(code) < 6 || !strings.HasPrefix(code, "FB-") {
-			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"error": "Enter a valid 15-minute verification code (format FB-XXXXXX) from Partner Dashboard.",
@@ -126,40 +131,73 @@ func NewMux(state *HubLocalState, reg *inventory.Registry) *http.ServeMux {
 			return
 		}
 
-		// Verify the 15-minute single-use claim code against the Smart Property Gateway when configured
+		// Fail-closed: require a valid cloud gateway response to enroll.
 		state.mu.RLock()
 		gatewayURL := strings.TrimRight(state.GatewayURL, "/")
 		fw := state.FirmwareVersion
 		state.mu.RUnlock()
 
-		if strings.HasPrefix(gatewayURL, "http://") || strings.HasPrefix(gatewayURL, "https://") {
-			payload, _ := json.Marshal(map[string]any{
-				"claim_code":       code,
-				"hub_name":         "Frontbooker Local Hub",
-				"delivery_path":    "haos_addon",
-				"firmware_version": fw,
+		isTrustedGateway := strings.HasPrefix(gatewayURL, "https://") ||
+			strings.HasPrefix(gatewayURL, "http://127.0.0.1") ||
+			strings.HasPrefix(gatewayURL, "http://localhost")
+		if !isTrustedGateway {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "Untrusted or unconfigured Frontbooker Cloud Gateway URL.",
 			})
-			client := &http.Client{Timeout: 4 * time.Second}
-			resp, err := client.Post(gatewayURL+"/api/smart-property/v1/hubs/enroll", "application/json", bytes.NewReader(payload))
-			if err == nil {
-				defer resp.Body.Close()
-				if resp.StatusCode >= 400 {
-					bodyBytes, _ := io.ReadAll(resp.Body)
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(resp.StatusCode)
-					if len(bodyBytes) > 0 {
-						_, _ = w.Write(bodyBytes)
-					} else {
-						_ = json.NewEncoder(w).Encode(map[string]string{"error": "Verification code invalid, used, or expired (15-min window)."})
-					}
-					return
-				}
+			return
+		}
+
+		payload, _ := json.Marshal(map[string]any{
+			"claim_code":       code,
+			"hub_name":         "Frontbooker Local Hub",
+			"delivery_path":    "linux_docker",
+			"firmware_version": fw,
+		})
+		client := &http.Client{Timeout: 8 * time.Second}
+		resp, err := client.Post(gatewayURL+"/api/smart-property/v1/hubs/enroll", "application/json", bytes.NewReader(payload))
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "Unable to reach Frontbooker Cloud to verify your 15-minute code. Check outbound port 443.",
+			})
+			return
+		}
+		defer resp.Body.Close()
+
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		if resp.StatusCode >= 400 {
+			w.WriteHeader(resp.StatusCode)
+			if len(bodyBytes) > 0 {
+				_, _ = w.Write(bodyBytes)
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "Verification code invalid, used, or expired (15-min window)."})
 			}
+			return
+		}
+
+		var cloudResp struct {
+			MTLSProvisioned bool `json:"mtls_provisioned"`
+			Hub             struct {
+				ID         string `json:"id"`
+				PropertyID string `json:"property_id"`
+			} `json:"hub"`
+		}
+		if err := json.Unmarshal(bodyBytes, &cloudResp); err != nil || !cloudResp.MTLSProvisioned {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "Cloud enrollment response missing mTLS provisioning confirmation.",
+			})
+			return
 		}
 
 		state.mu.Lock()
-		if req.PropertyID != "" {
-			state.PropertyID = req.PropertyID
+		if cloudResp.Hub.ID != "" {
+			state.HubID = cloudResp.Hub.ID
+		}
+		if cloudResp.Hub.PropertyID != "" {
+			state.PropertyID = cloudResp.Hub.PropertyID
+			state.PropertyName = "Paired Property (" + cloudResp.Hub.PropertyID + ")"
 		}
 		if req.ControllerType != "" {
 			state.ControllerType = req.ControllerType
@@ -175,7 +213,6 @@ func NewMux(state *HubLocalState, reg *inventory.Registry) *http.ServeMux {
 		state.LastSyncUTC = time.Now().UTC().Format(time.RFC3339)
 		state.mu.Unlock()
 
-		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":          true,
 			"hub_id":      state.HubID,
@@ -238,9 +275,9 @@ func NewMux(state *HubLocalState, reg *inventory.Registry) *http.ServeMux {
 		state.mu.RUnlock()
 		sample := []string{
 			time.Now().UTC().Format(time.RFC3339) + " INFO hub_id=" + hubID + " property=" + state.PropertyID + " outbound TLS 1.3 mTLS healthy",
-			"HA_LOCAL_TOKEN=local_secret_token_never_uploaded",
-			"Authorization: Bearer local_session_jwt_example",
-			time.Now().UTC().Format(time.RFC3339) + " WARN fault_trace property=" + state.PropertyID + " room=rm_07 entity=climate.room_7_ac status=offline",
+			"HA_LOCAL_TOKEN=redacted_local_token",
+			"Authorization: Bearer redacted_session_token",
+			time.Now().UTC().Format(time.RFC3339) + " INFO inventory_sync bindings_active=true",
 		}
 		approval := &diagnostics.ApprovalToken{TokenID: "local_preview", HubID: hubID, ExpiresAt: time.Now().Add(time.Minute)}
 		redacted, _ := diagnostics.CollectRedactedLogs(hubID, approval, sample, time.Now())
